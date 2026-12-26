@@ -89,6 +89,8 @@ class BuildTests(unittest.TestCase):
             build(self.root)
 
     def test_navigation_on_nested_pages_is_independent_of_counting(self):
+        # Exercise the independent-host path explicitly, including after tool initialization.
+        self.edit(id="example", url="/example/", source="https://github.com/another-owner/example")
         folder = self.root / "web" / "records"
         folder.mkdir()
         for name, markup in {

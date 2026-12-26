@@ -1,16 +1,16 @@
-"""Exercise the built starter at a project subpath in Chromium."""
+"""Exercise the two-sheet maker in Chromium under a project path."""
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import os
+import re
 import shutil
 import tempfile
-import sys
 import threading
+import xml.etree.ElementTree as ET
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
-from build import build
 
 
 class QuietHandler(SimpleHTTPRequestHandler):
@@ -22,69 +22,68 @@ def main():
     screenshots = ROOT / "browser-checks"
     screenshots.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory() as temporary:
-        shutil.copytree(ROOT / "dist", Path(temporary) / "example-tool")
-        example = Path(temporary) / "preset-fixture"
-        example.mkdir()
-        shutil.copytree(ROOT / "web", example / "web")
-        shutil.copytree(ROOT / "examples/common-pages", example / "common-pages")
-        for name in ("tool.json", "README.md"):
-            shutil.copyfile(ROOT / name, example / name)
-        build(example)
+        shutil.copytree(ROOT / "dist", Path(temporary) / "sunletter")
         server = ThreadingHTTPServer(("127.0.0.1", 0), partial(QuietHandler, directory=temporary))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             with sync_playwright() as p:
-                browser = p.chromium.launch()
+                browser = p.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"))
                 page = browser.new_page(viewport={"width": 1280, "height": 1000})
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
-                page.goto(f"http://127.0.0.1:{server.server_port}/example-tool/")
-                assert page.locator("#input").input_value() == "Halifax\nLangley\nHalifax\nVancouver"
-                assert page.locator("#output").input_value() == "Halifax\nLangley\nVancouver"
-                assert "1 duplicate removed" in page.locator("#status").inner_text()
-                page.locator("#input").fill('<img src=x onerror="alert(1)">\n<img src=x onerror="alert(1)">')
-                assert page.locator("#output").input_value() == '<img src=x onerror="alert(1)">'
-                assert page.locator("img").count() == 0
-                page.locator("#clear").click()
-                assert page.locator("#output").input_value() == ""
-                assert "Paste one item per line" in page.locator("#status").inner_text()
-                page.locator("#sample").click()
-                assert page.locator("#output").input_value() == "Halifax\nLangley\nVancouver"
+                page.goto(f"http://127.0.0.1:{server.server_port}/sunletter/")
+                assert page.locator("#badge").inner_text().lower() == "aligned"
+                assert "101.2 mm" in page.locator("#kitInfo").inner_text()
+                assert "13:14" in page.locator("#timing").inner_text()
                 page.screenshot(path=str(screenshots / "desktop.png"), full_page=True)
+                for paper in ("Letter", "A4"):
+                    pdf = page.pdf(format=paper)
+                    assert len(re.findall(rb"/Type\s*/Page\b", pdf)) == 2, paper
+                for name in ("card", "film"):
+                    with page.expect_download() as export:
+                        page.locator("#" + name + "File").click()
+                    svg = ET.parse(export.value.path()).getroot()
+                    assert svg.attrib["width"] == "182mm" and svg.attrib["height"] == "258mm"
+                    assert svg.find(".//{*}path[@transform]") is not None
+                    if name == "film":
+                        assert svg.find(".//{*}g[@transform='translate(175 18) scale(-1 1)']") is not None
+                page.locator("#offset").fill("10")
+                assert "4.37 mm" in page.locator("#distance").inner_text()
+                page.locator("#reset").click()
+                page.locator("[data-mode=film]").click()
+                assert "50%" in page.locator("#distance").inner_text()
+                page.locator("#accuracy summary").click()
+                page.locator("#turn").fill("3")
+                assert "2.09 mm" in page.locator("#distance").inner_text()
+                page.locator("#reset").click()
+                page.locator("#time").fill("00:15")
+                assert page.locator("#printAll").is_disabled()
+                assert not page.locator("#sheets svg").count()
+                page.locator("#best").click()
+                assert page.locator("#printAll").is_enabled()
+                page.locator("#word").fill("<b>")
+                assert page.locator("#printAll").is_disabled()
+                assert not page.locator("#status b").count()
+                page.locator("#word").fill("HEY")
+                page.locator("#place").select_option(label="Other coordinates")
+                page.locator("#lat").fill("27.7")
+                page.locator("#lon").fill("85.3")
+                page.locator("#zone").fill("Asia/Kathmandu")
+                page.locator("#best").click()
+                assert page.locator("#printAll").is_enabled()
+                assert "UTC+05:45" in page.locator("#zoneInfo").inner_text()
+                for w in (320, 390, 768):
+                    page.set_viewport_size({"width": w, "height": 844})
+                    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
                 page.set_viewport_size({"width": 390, "height": 844})
-                page.goto(f"http://127.0.0.1:{server.server_port}/example-tool/")
-                assert page.locator("#input").bounding_box()["y"] < 844
-                assert page.locator("#output").input_value() == "Halifax\nLangley\nVancouver"
-                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                page.get_by_role("button", name="Winter noon").click()
+                assert "TORONTO" in page.locator("#caption").inner_text().upper()
+                assert page.locator("#printAll").is_enabled()
+                page.locator("#offset").fill("45")
                 page.screenshot(path=str(screenshots / "mobile.png"), full_page=True)
-                page.goto(f"http://127.0.0.1:{server.server_port}/preset-fixture/dist/remove-duplicate-cities/")
-                assert page.locator("#output").input_value() == "Vancouver\nHalifax\nCharlottetown"
-                page.locator("#input").fill("Surrey\nSurrey\nOttawa")
-                assert page.locator("#output").input_value() == "Surrey\nOttawa"
-                page.get_by_role("button", name="Restore example").click()
-                assert page.locator("#output").input_value() == "Vancouver\nHalifax\nCharlottetown"
-                page.goto(f"http://127.0.0.1:{server.server_port}/example-tool/")
-                for mode in ("light", "dark"):
-                    page.emulate_media(color_scheme=mode)
-                    for theme in ("forest", "clay", "orchid", "lagoon", "cobalt"):
-                        ratios = page.evaluate("""theme => {
-                          document.documentElement.dataset.theme = theme;
-                          function luminance(rgb) {
-                            const values = rgb.match(/[0-9]+/g).slice(0,3).map(n => n/255)
-                              .map(c => c <= .04045 ? c/12.92 : ((c+.055)/1.055)**2.4);
-                            return .2126*values[0]+.7152*values[1]+.0722*values[2];
-                          }
-                          return [['body','body'],['#status','section'],['#input','#input'],['#sample','#sample']]
-                            .map(([fg,bg]) => {
-                              const a=luminance(getComputedStyle(document.querySelector(fg)).color);
-                              const b=luminance(getComputedStyle(document.querySelector(bg)).backgroundColor);
-                              return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
-                            });
-                        }""", theme)
-                        assert min(ratios) >= 4.5, (theme, mode, ratios)
                 assert not errors, errors
                 browser.close()
-            print("Browser checks passed: project subpath, sample, clear, safe text and mobile layout")
+            print("Passed desktop, mobile, alternate zone, night guard, optical offsets, SVG and PDF checks")
         finally:
             server.shutdown()
 
